@@ -1,0 +1,99 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4-alpine
+    environment:
+      POSTGRES_DB: poolride
+      POSTGRES_USER: poolride
+      POSTGRES_PASSWORD: poolride
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U poolride -d poolride"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # One-off job: applies pending migrations, then exits. The API waits for it to succeed.
+  migrate:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    command: ["node", "dist/db/migrate.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://poolride:poolride@db:5432/poolride
+      # Config validation runs for every service, so migrate needs the same secret as the API
+      JWT_SECRET: ${JWT_SECRET:-local-compose-only-jwt-secret-change-me-0001}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    ports:
+      - "4000:4000"
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: 0.0.0.0
+      LOG_LEVEL: info
+      CORS_ORIGIN: http://localhost:5173
+      # Requests come through the web (nginx) container, so read the client IP from X-Forwarded-For
+      TRUST_PROXY: "true"
+      DATABASE_URL: postgres://poolride:poolride@db:5432/poolride
+      # Local development secret. Production must set JWT_SECRET to its own value.
+      JWT_SECRET: ${JWT_SECRET:-local-compose-only-jwt-secret-change-me-0001}
+      PUBLIC_WEB_URL: http://localhost:5173
+      # Emails go to Mailpit, where you can read them at http://localhost:8025
+      MAIL_TRANSPORT: smtp
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      PHOTON_BASE_URL: https://photon.komoot.io
+      PLACES_USER_AGENT: PoolRide/0.1 (local development)
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+    restart: unless-stopped
+
+  # Database browser for development. Open http://localhost:8080 and sign in with:
+  # System: PostgreSQL, Server: db, Username: poolride, Password: poolride, Database: poolride
+  # Bound to 127.0.0.1 so it is reachable only from this machine.
+  adminer:
+    image: adminer:latest
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Local mail catcher for development. Nothing is sent to real inboxes.
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./client
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:

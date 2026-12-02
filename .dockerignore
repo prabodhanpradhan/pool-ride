@@ -1,0 +1,10 @@
+# Used when building the API image from the repository root
+client
+node_modules
+**/node_modules
+**/dist
+.env
+**/.env
+**/.env.*
+!**/.env.example
+*.log

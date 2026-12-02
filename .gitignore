@@ -1,0 +1,34 @@
+# dependencies
+node_modules/
+
+# build output and caches
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.vite/
+.cache/
+
+# environment and secrets (*.example files are committed)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# logs
+*.log
+dev-*.txt
+
+# editors and OS files
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# archives and backups
+*.zip
+*.tar
+*.tar.gz

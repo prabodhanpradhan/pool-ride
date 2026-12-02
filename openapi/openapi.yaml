@@ -1,0 +1,1874 @@
+openapi: 3.1.0
+info:
+  title: PoolRide API
+  version: 1.0.0
+  description: |
+    Contract-first API for the PoolRide carpooling platform.
+    This file is the source of truth. The server validates against it and the
+    client types are generated from it, so change the contract first.
+
+    Authentication: send `Authorization: Bearer <accessToken>`. Access tokens last
+    15 minutes. Use the refresh token with `POST /auth/refresh` to get a new pair.
+    Refresh tokens rotate on every use. Reusing an old one revokes the whole session.
+servers:
+  - url: http://localhost:4000/api/v1
+    description: Local development
+tags:
+  - name: Health
+    description: Service health checks
+  - name: Auth
+    description: Registration, login, sessions and password management
+  - name: Users
+    description: Profiles of the signed-in user and public profiles
+  - name: Vehicles
+    description: Vehicles owned by users, and the make and model catalog
+  - name: Places
+    description: Locality search and lookup, backed by OpenStreetMap data
+  - name: Rides
+    description: Published rides, search and cancellation
+  - name: Bookings
+    description: Seat bookings by passengers
+
+security: []
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check service health (the process is running)
+      responses:
+        '200':
+          description: The service is up
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+
+  /health/ready:
+    get:
+      tags: [Health]
+      operationId: getReadiness
+      summary: Check whether the API can serve requests (database and PostGIS)
+      responses:
+        '200':
+          description: The API and its database are ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessStatus'
+        '503':
+          description: A required dependency is down
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessStatus'
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Create an account and sign in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: An account with this email already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: Email or password is incorrect
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshSession
+      summary: Exchange a refresh token for a new token pair
+      description: The refresh token is single-use. Reusing one revokes every token in that session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: New token pair issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: The refresh token is invalid, expired or revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: End the session that owns this refresh token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '204':
+          description: Session ended (also returned for unknown tokens)
+        '400':
+          $ref: '#/components/responses/ValidationError'
+
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      operationId: forgotPassword
+      summary: Email a password reset link
+      description: |
+        Always returns 202, whether or not the email has an account, so the API
+        cannot be used to find out which emails are registered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '202':
+          description: If the account exists, a reset link has been sent
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      summary: Set a new password using the token from the reset email
+      description: |
+        Reset tokens are single-use and expire after 30 minutes. A successful reset
+        signs the user out of every session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '204':
+          description: Password changed
+        '400':
+          description: Invalid request, or the reset link is invalid or expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      operationId: changePassword
+      summary: Change the password while signed in
+      description: Signs out every other session and returns a fresh token pair for this one.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: Password changed, new tokens issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The current password is incorrect
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /users/me:
+    get:
+      tags: [Users]
+      operationId: getMe
+      summary: Get the signed-in user's profile
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The signed-in user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags: [Users]
+      operationId: updateMe
+      summary: Update the signed-in user's profile
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /users/{userId}:
+    get:
+      tags: [Users]
+      operationId: getPublicProfile
+      summary: Get a user's public profile (no email or phone)
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Public profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUser'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /vehicle-catalog:
+    get:
+      tags: [Vehicles]
+      operationId: getVehicleCatalog
+      summary: List supported vehicle makes and their models
+      responses:
+        '200':
+          description: Catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehicleCatalog'
+
+  /vehicles:
+    get:
+      tags: [Vehicles]
+      operationId: listMyVehicles
+      summary: List the signed-in user's vehicles
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Vehicles owned by the user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [vehicles]
+                properties:
+                  vehicles:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Vehicle'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Vehicles]
+      operationId: createVehicle
+      summary: Add a vehicle
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleInput'
+      responses:
+        '201':
+          description: Vehicle added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: A vehicle with this plate number already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /vehicles/{vehicleId}:
+    parameters:
+      - $ref: '#/components/parameters/VehicleId'
+    get:
+      tags: [Vehicles]
+      operationId: getMyVehicle
+      summary: Get one of your vehicles
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The vehicle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Vehicles]
+      operationId: updateVehicle
+      summary: Update one of your vehicles
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleUpdate'
+      responses:
+        '200':
+          description: Updated vehicle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Another vehicle already uses this plate number
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags: [Vehicles]
+      operationId: deleteVehicle
+      summary: Remove one of your vehicles
+      description: Not allowed while the vehicle is used by an open ride.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Vehicle removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The vehicle is used by an open ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /places/autocomplete:
+    get:
+      tags: [Places]
+      operationId: searchPlaces
+      summary: Search for localities as the user types
+      description: |
+        Returns localities only (cities, towns, villages, suburbs and neighbourhoods),
+        not shops, stations or other points of interest. Results are limited to India.
+        Pass lat and lon together to rank nearby places first.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Text typed by the user
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 100
+          example: Whitefield
+        - name: lat
+          in: query
+          required: false
+          description: Latitude of the user, used to rank nearby results. Requires lon.
+          schema:
+            type: number
+            minimum: -90
+            maximum: 90
+        - name: lon
+          in: query
+          required: false
+          description: Longitude of the user, used to rank nearby results. Requires lat.
+          schema:
+            type: number
+            minimum: -180
+            maximum: 180
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10
+            default: 6
+      responses:
+        '200':
+          description: Matching localities, best match first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaceSearchResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: The place data provider is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /places/reverse:
+    get:
+      tags: [Places]
+      operationId: reversePlace
+      summary: Find the nearest locality to a map point
+      description: Used when the user drops a pin on the map instead of picking a result.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema:
+            type: number
+            minimum: -90
+            maximum: 90
+        - name: lon
+          in: query
+          required: true
+          schema:
+            type: number
+            minimum: -180
+            maximum: 180
+      responses:
+        '200':
+          description: The nearest locality
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Place'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: The place data provider is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides:
+    get:
+      tags: [Rides]
+      operationId: searchRides
+      summary: Search open rides that pass near both the pickup and the drop-off
+      description: |
+        A ride matches when its start is within `radiusKm` of the pickup and its end is
+        within `radiusKm` of the drop-off. Rides that have already left are not returned.
+        `date` is read in India Standard Time (IST).
+      parameters:
+        - name: originLat
+          in: query
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: originLon
+          in: query
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+        - name: destinationLat
+          in: query
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: destinationLon
+          in: query
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+        - name: date
+          in: query
+          required: false
+          description: Day of departure in IST (YYYY-MM-DD)
+          schema:
+            type: string
+            format: date
+        - name: seats
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 8, default: 1 }
+        - name: radiusKm
+          in: query
+          required: false
+          schema: { type: number, minimum: 1, maximum: 50, default: 15 }
+      responses:
+        '200':
+          description: Matching rides, soonest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Ride'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      tags: [Rides]
+      operationId: createRide
+      summary: Publish a ride
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRideRequest'
+      responses:
+        '201':
+          description: Ride published
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: The vehicle was not found among your vehicles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/mine:
+    get:
+      tags: [Rides]
+      operationId: listMyRides
+      summary: List rides you are driving
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Your rides, soonest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Ride'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /rides/{rideId}:
+    get:
+      tags: [Rides]
+      operationId: getRide
+      summary: Get a ride
+      description: The driver's phone number is included only for the driver and for passengers with a confirmed booking.
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: The ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /rides/{rideId}/cancel:
+    post:
+      tags: [Rides]
+      operationId: cancelRide
+      summary: Cancel your ride
+      description: Cancels every confirmed booking on the ride.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Ride cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: You are not the driver of this ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The ride is already cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /rides/{rideId}/bookings:
+    parameters:
+      - $ref: '#/components/parameters/RideId'
+    get:
+      tags: [Bookings]
+      operationId: listRidePassengers
+      summary: List confirmed passengers on your ride
+      description: Includes passenger phone numbers. Only the driver can call this.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Confirmed passengers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RidePassenger'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: You are not the driver of this ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Bookings]
+      operationId: bookRide
+      summary: Book seats on a ride
+      description: Bookings are confirmed immediately if seats are free. The driver cannot book their own ride.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookRideRequest'
+      responses:
+        '201':
+          description: Seats booked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: You cannot book your own ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The ride is not open, has left, lacks enough seats, or you already booked it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /bookings/mine:
+    get:
+      tags: [Bookings]
+      operationId: listMyBookings
+      summary: List your bookings as a passenger
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Your bookings, soonest ride first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /bookings/{bookingId}/cancel:
+    post:
+      tags: [Bookings]
+      operationId: cancelBooking
+      summary: Cancel your booking and release the seats
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BookingId'
+      responses:
+        '200':
+          description: Booking cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: This booking belongs to another passenger
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The booking is already cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/users:
+    get:
+      tags: [Admin]
+      operationId: adminListUsers
+      summary: Search all accounts (admins only)
+      description: Matches email, full name and phone. Newest accounts first.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 100 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: Matching accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/users/{userId}:
+    get:
+      tags: [Admin]
+      operationId: adminGetUser
+      summary: Get any account, including its role and suspension state (admins only)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/users/{userId}/suspend:
+    post:
+      tags: [Admin]
+      operationId: adminSuspendUser
+      summary: Suspend an account (admins only)
+      description: >
+        The account cannot sign in, its refresh tokens are revoked, and its access tokens are refused
+        on the next request. Rides it offers are hidden from search. Admins cannot be suspended, and
+        admins cannot suspend themselves.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonInput'
+      responses:
+        '200':
+          description: The suspended account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Not allowed (own account, another admin, or not an admin)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The account is already suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/users/{userId}/unsuspend:
+    post:
+      tags: [Admin]
+      operationId: adminUnsuspendUser
+      summary: Lift a suspension (admins only)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: The account, now active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The account is not suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/rides/{rideId}/cancel:
+    post:
+      tags: [Admin]
+      operationId: adminCancelRide
+      summary: Cancel any ride, with a reason (admins only)
+      description: Cancels every confirmed booking on the ride. The reason is kept in the audit log.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonInput'
+      responses:
+        '200':
+          description: The cancelled ride
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The ride is already cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/bookings/{bookingId}/cancel:
+    post:
+      tags: [Admin]
+      operationId: adminCancelBooking
+      summary: Cancel any booking, with a reason, and release its seats (admins only)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BookingId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReasonInput'
+      responses:
+        '200':
+          description: The cancelled booking
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The booking is already cancelled, or the ride has already left
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/vehicle-makes:
+    get:
+      tags: [Admin]
+      operationId: adminListVehicleMakes
+      summary: List vehicle makes and their models (admins only)
+      description: Includes each make's id, which is required when adding a model.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminCatalogMake'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags: [Admin]
+      operationId: adminCreateVehicleMake
+      summary: Add a make to the vehicle catalog (admins only)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMakeInput'
+      responses:
+        '201':
+          description: The new make, with no models yet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminCatalogMake'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A make with this name already exists (case ignored)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/vehicle-makes/{makeId}/models:
+    post:
+      tags: [Admin]
+      operationId: adminCreateVehicleModel
+      summary: Add a model to a make in the vehicle catalog (admins only)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MakeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateModelInput'
+      responses:
+        '201':
+          description: The new model
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminCatalogModel'
+        '400':
+          description: Invalid input, or the make accepts any model name
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The model already exists for this make (case ignored)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/audit-log:
+    get:
+      tags: [Admin]
+      operationId: adminListAuditLog
+      summary: Recent admin actions, newest first (admins only)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLogItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Admin access is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    VehicleId:
+      name: vehicleId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RideId:
+      name: rideId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    BookingId:
+      name: bookingId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MakeId:
+      name: makeId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    ValidationError:
+      description: Invalid request. `details` lists the fields that failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, invalid or expired access token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Too many requests from this client
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        timestamp:
+          type: string
+          format: date-time
+
+    ReadinessStatus:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+        checks:
+          type: object
+          required: [database]
+          properties:
+            database:
+              type: object
+              required: [status, postgisVersion]
+              properties:
+                status:
+                  type: string
+                  enum: [up, down]
+                postgisVersion:
+                  type: [string, 'null']
+                  description: Installed PostGIS version, or null if the extension is missing
+
+    # ---------- Auth ----------
+    RegisterRequest:
+      type: object
+      required: [email, password, fullName]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters, with a letter and a number
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+        phone:
+          type: string
+          description: Indian mobile number (10 digits, or +91 followed by 10 digits)
+          example: '+919876500001'
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          maxLength: 128
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          minLength: 20
+
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, newPassword]
+      properties:
+        token:
+          type: string
+          minLength: 20
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          maxLength: 128
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    AuthResponse:
+      type: object
+      required: [user, accessToken, refreshToken, tokenType, expiresIn]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+          description: Store securely and send only to /auth/refresh or /auth/logout
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          description: Access token lifetime in seconds
+          example: 900
+
+    # ---------- Users ----------
+    User:
+      type: object
+      required: [id, email, fullName, phone, bio, role, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        phone:
+          type: [string, 'null']
+          example: '+919876500001'
+        bio:
+          type: [string, 'null']
+          maxLength: 500
+        role:
+          type: string
+          enum: [user, admin]
+          description: Admins can manage accounts and rides across the platform
+        createdAt:
+          type: string
+          format: date-time
+
+    PublicUser:
+      type: object
+      required: [id, fullName, bio, memberSince]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        bio:
+          type: [string, 'null']
+        memberSince:
+          type: string
+          format: date-time
+
+    UpdateProfileRequest:
+      type: object
+      description: Send only the fields to change. Send phone or bio as null to clear them.
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+        phone:
+          type: [string, 'null']
+        bio:
+          type: [string, 'null']
+          maxLength: 500
+
+    # ---------- Vehicles ----------
+    BodyType:
+      type: string
+      enum: [hatchback, sedan, suv, muv, van, pickup]
+
+    FuelType:
+      type: string
+      enum: [petrol, diesel, cng, electric, hybrid]
+
+    Vehicle:
+      type: object
+      required: [id, make, model, year, color, plateNumber, bodyType, fuelType, seatCapacity, hasAc, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        make:
+          type: string
+          example: Maruti Suzuki
+        model:
+          type: string
+          example: Dzire
+        year:
+          type: integer
+          example: 2022
+        color:
+          type: string
+          example: White
+        plateNumber:
+          type: string
+          example: KA01AB1234
+        bodyType:
+          $ref: '#/components/schemas/BodyType'
+        fuelType:
+          $ref: '#/components/schemas/FuelType'
+        seatCapacity:
+          type: integer
+          description: Total seats including the driver's
+          minimum: 2
+          maximum: 9
+        hasAc:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    VehicleInput:
+      type: object
+      required: [make, model, year, color, plateNumber, bodyType, fuelType, seatCapacity, hasAc]
+      properties:
+        make:
+          type: string
+          description: A make from the catalog, or "Other"
+        model:
+          type: string
+          description: A model from the catalog for that make. Any text is allowed for "Other".
+        year:
+          type: integer
+          minimum: 1990
+        color:
+          type: string
+          minLength: 2
+          maxLength: 30
+        plateNumber:
+          type: string
+          description: Indian registration number. Spaces and hyphens are ignored.
+        bodyType:
+          $ref: '#/components/schemas/BodyType'
+        fuelType:
+          $ref: '#/components/schemas/FuelType'
+        seatCapacity:
+          type: integer
+          minimum: 2
+          maximum: 9
+        hasAc:
+          type: boolean
+
+    VehicleUpdate:
+      type: object
+      description: Send only the fields to change. Make and model are validated together.
+      properties:
+        make: { type: string }
+        model: { type: string }
+        year: { type: integer, minimum: 1990 }
+        color: { type: string, minLength: 2, maxLength: 30 }
+        plateNumber: { type: string }
+        bodyType:
+          $ref: '#/components/schemas/BodyType'
+        fuelType:
+          $ref: '#/components/schemas/FuelType'
+        seatCapacity: { type: integer, minimum: 2, maximum: 9 }
+        hasAc: { type: boolean }
+
+    VehicleCatalog:
+      type: object
+      required: [makes]
+      properties:
+        makes:
+          type: array
+          items:
+            type: object
+            required: [name, models]
+            properties:
+              name:
+                type: string
+              models:
+                type: array
+                items:
+                  type: string
+
+    # ---------- Places ----------
+    Place:
+      type: object
+      required: [id, name, displayName, placeType, country, countryCode, latitude, longitude]
+      properties:
+        id:
+          type: string
+          description: Stable identifier from the data source (OpenStreetMap type and ID)
+          example: N1177705836
+        name:
+          type: string
+          example: Whitefield
+        displayName:
+          type: string
+          description: Full label for the UI, from the most specific to the broadest area
+          example: Whitefield, Bangalore East, Karnataka, India
+        placeType:
+          type: string
+          description: Kind of locality, such as city, town, village, suburb or neighbourhood
+          example: suburb
+        locality:
+          type: [string, 'null']
+        district:
+          type: [string, 'null']
+        city:
+          type: [string, 'null']
+        state:
+          type: [string, 'null']
+        country:
+          type: string
+          example: India
+        countryCode:
+          type: string
+          description: ISO 3166-1 alpha-2 code
+          example: IN
+        latitude:
+          type: number
+        longitude:
+          type: number
+
+    PlaceSearchResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Place'
+
+    # ---------- Rides ----------
+    RidePoint:
+      type: object
+      description: A pickup or drop-off point, taken from a place search result
+      required: [placeId, name, displayName, latitude, longitude]
+      properties:
+        placeId:
+          type: string
+          example: N1177705836
+        name:
+          type: string
+        displayName:
+          type: string
+        latitude:
+          type: number
+          minimum: -90
+          maximum: 90
+        longitude:
+          type: number
+          minimum: -180
+          maximum: 180
+
+    CreateRideRequest:
+      type: object
+      required: [vehicleId, origin, destination, departureAt, pricePerSeat, seatsOffered]
+      properties:
+        vehicleId:
+          type: string
+          format: uuid
+        origin:
+          $ref: '#/components/schemas/RidePoint'
+        destination:
+          $ref: '#/components/schemas/RidePoint'
+        departureAt:
+          type: string
+          format: date-time
+          description: Must be in the future
+        pricePerSeat:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Price per seat in INR
+        seatsOffered:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: Seats available to passengers (the driver does not count). Cannot exceed the vehicle's capacity minus one.
+        notes:
+          type: string
+          maxLength: 500
+
+    RideDriver:
+      type: object
+      required: [id, fullName]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+
+    RideVehicle:
+      type: object
+      required: [id, make, model, color, hasAc]
+      properties:
+        id:
+          type: string
+          format: uuid
+        make:
+          type: string
+        model:
+          type: string
+        color:
+          type: string
+        hasAc:
+          type: boolean
+
+    Ride:
+      type: object
+      required: [id, driver, vehicle, origin, destination, departureAt, pricePerSeat, seatsOffered, seatsAvailable, status, notes, driverPhone, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        driver:
+          $ref: '#/components/schemas/RideDriver'
+        vehicle:
+          $ref: '#/components/schemas/RideVehicle'
+        origin:
+          $ref: '#/components/schemas/RidePoint'
+        destination:
+          $ref: '#/components/schemas/RidePoint'
+        departureAt:
+          type: string
+          format: date-time
+        pricePerSeat:
+          type: integer
+        seatsOffered:
+          type: integer
+        seatsAvailable:
+          type: integer
+        status:
+          type: string
+          enum: [open, cancelled]
+        notes:
+          type: [string, 'null']
+        driverPhone:
+          type: [string, 'null']
+          description: Only set for the driver and for passengers with a confirmed booking
+        createdAt:
+          type: string
+          format: date-time
+
+    # ---------- Bookings ----------
+    BookRideRequest:
+      type: object
+      required: [seats]
+      properties:
+        seats:
+          type: integer
+          minimum: 1
+          maximum: 8
+
+    Booking:
+      type: object
+      required: [id, rideId, seats, status, createdAt, cancelledAt, ride]
+      properties:
+        id:
+          type: string
+          format: uuid
+        rideId:
+          type: string
+          format: uuid
+        seats:
+          type: integer
+        status:
+          type: string
+          enum: [confirmed, cancelled]
+        createdAt:
+          type: string
+          format: date-time
+        cancelledAt:
+          type: [string, 'null']
+          format: date-time
+        ride:
+          $ref: '#/components/schemas/Ride'
+
+    RidePassenger:
+      type: object
+      required: [bookingId, seats, passenger]
+      properties:
+        bookingId:
+          type: string
+          format: uuid
+        seats:
+          type: integer
+        passenger:
+          type: object
+          required: [id, fullName, phone]
+          properties:
+            id:
+              type: string
+              format: uuid
+            fullName:
+              type: string
+            phone:
+              type: [string, 'null']
+
+    # ---------- Shared ----------
+    AdminUser:
+      type: object
+      description: An account as an admin sees it. Includes the role and suspension state.
+      required: [id, email, fullName, phone, bio, role, suspendedAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        fullName: { type: string }
+        phone: { type: [string, 'null'] }
+        bio: { type: [string, 'null'] }
+        role: { type: string, enum: [user, admin] }
+        suspendedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    ReasonInput:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+          description: Why the admin is taking this action. Kept in the audit log.
+
+    CreateMakeInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 60 }
+        allowsAnyModel:
+          type: boolean
+          default: false
+          description: When true, owners type the model name themselves (used for "Other")
+
+    CreateModelInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+
+    AdminCatalogMake:
+      type: object
+      required: [id, name, allowsAnyModel, models]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        allowsAnyModel: { type: boolean }
+        models:
+          type: array
+          items: { type: string }
+
+    AdminCatalogModel:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+
+    AuditLogItem:
+      type: object
+      required: [id, action, targetType, targetId, reason, adminEmail, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        action:
+          type: string
+          example: ride.cancel
+          description: One of user.suspend, user.unsuspend, ride.cancel, booking.cancel, vehicle_make.create, vehicle_model.create
+        targetType: { type: string }
+        targetId: { type: string }
+        reason: { type: [string, 'null'] }
+        adminEmail: { type: string, format: email }
+        createdAt:
+          type: string
+          format: date-time
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: NOT_FOUND
+            message:
+              type: string
+              example: Resource not found
+            details:
+              description: Optional extra information, such as field-level validation errors.
