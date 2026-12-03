@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "PoolRide",
+    "slug": "poolride",
+    "version": "1.0.0",
+    "scheme": "poolride",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "in.poolride.app"
+    },
+    "android": {
+      "package": "in.poolride.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "usesCleartextTraffic": true
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "PoolRide uses your location to suggest pickup points near you."
+        }
+      ]
+    ]
+  }
+}
